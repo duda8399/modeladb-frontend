@@ -27,6 +27,10 @@ export type RestoredDiagram = {
   currentUserRole?: "OWNER" | "EDITOR" | "VIEWER" | null;
 };
 
+export type ReplaceSource = "generation" | "sql" | "json";
+
+export type ReplaceContent = { name?: string; nodes: CustomNode[]; edges: CustomEdge[] };
+
 const base = (diagramId: string) => `/diagram/${diagramId}/versions`;
 
 export const versionsService = {
@@ -42,8 +46,6 @@ export const versionsService = {
   },
   restore: async (diagramId: string, versionId: string) =>
     (await api.post<RestoredDiagram>(`${base(diagramId)}/${versionId}/restore`)).data,
-  applyGeneration: async (
-    diagramId: string,
-    content: { name?: string; nodes: CustomNode[]; edges: CustomEdge[]; requestId: string },
-  ) => (await api.post<RestoredDiagram>(`${base(diagramId)}/apply-generation`, content)).data,
+  replace: async (diagramId: string, content: ReplaceContent & { source: ReplaceSource; requestId: string }) =>
+    (await api.post<RestoredDiagram>(`${base(diagramId)}/replace`, content)).data,
 };

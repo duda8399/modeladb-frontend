@@ -45,8 +45,9 @@ test("salva, compara e restaura versões, avisando os colaboradores", async ({ b
 
   await page.getByRole("button", { name: "Histórico" }).click();
   await expect(items(page)).toHaveCount(1);
-  await expect(items(page).first()).toContainText("Salvamento automático");
-  await expect(items(page).first()).toContainText("1 tabela · 0 relacionamentos");
+  await expect(items(page).first()).toContainText("Antes da importação SQL");
+  await expect(items(page).first()).toContainText("Backup");
+  await expect(items(page).first()).toContainText("0 tabelas · 0 relacionamentos");
 
   await drawer(page).getByLabel("Nome da versão").fill("Entrega 1");
   await drawer(page).getByRole("button", { name: "Salvar versão" }).click();
@@ -119,6 +120,10 @@ test("a prévia da versão mostra os relacionamentos", async ({ browser }) => {
   await waitSaved(page);
 
   await page.getByRole("button", { name: "Histórico" }).click();
+  await expect(items(page).first()).toContainText("Antes da importação SQL");
+  await drawer(page).getByLabel("Nome da versão").fill("Com relação");
+  await drawer(page).getByRole("button", { name: "Salvar versão" }).click();
+  await expect(items(page).first()).toContainText("Com relação");
   await expect(items(page).first()).toContainText("2 tabelas · 1 relacionamento");
   await items(page).first().getByRole("button", { name: "Visualizar" }).click();
   const canvas = page

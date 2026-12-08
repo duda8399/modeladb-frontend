@@ -15,10 +15,10 @@ import { SlActionRedo, SlActionUndo } from "react-icons/sl";
 import { MdFormatAlignJustify } from "react-icons/md";
 import { startTrackingSelection, restoreSelection } from "../../utils/selectionUtils";
 import { useEffect, useState } from "react";
-import type { Dispatch, SetStateAction } from "react";
 import type { CustomEdge, CustomNode } from "../../types/diagramER";
 import { downloadDiagramJson } from "../../components/ConstructorComponents/diagramJsonExport";
-import { useDiagramImport } from "../../components/ConstructorComponents/useDiagramImport";
+import { useDiagramImport, type ImportSource } from "../../components/ConstructorComponents/useDiagramImport";
+import type { ReplaceContent } from "../../services/versionsService";
 import type { ConnectionStatus, PresenceUser } from "../../services/realtimeService";
 import { ConnectionStatusBadge } from "../../components/ConstructorComponents/ConnectionStatusBadge";
 import { colorForUserId, initialFor } from "../../utils/presence";
@@ -77,20 +77,17 @@ export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 
 interface EditorToolbarProps {
   diagramName: string;
-  onDiagramNameChange: (name: string) => void;
   onSave: () => void;
   saving?: boolean;
   saveStatus?: SaveStatus;
   lastSavedAt?: Date | null;
   nodes: CustomNode[];
   edges: CustomEdge[];
-  setNodes: Dispatch<SetStateAction<CustomNode[]>>;
-  setEdges: Dispatch<SetStateAction<CustomEdge[]>>;
+  onImportReplace: (source: ImportSource, content: ReplaceContent) => Promise<void>;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
-  onBeforeImportReplace: () => void;
   onPatchSelectedTextNodes: (patch: Record<string, unknown>) => void;
   onlineUsers: PresenceUser[];
   connectionStatus?: ConnectionStatus;
@@ -105,20 +102,17 @@ interface EditorToolbarProps {
 
 export function EditorToolbar({
   diagramName,
-  onDiagramNameChange,
   onSave,
   saving = false,
   saveStatus = "idle",
   lastSavedAt = null,
   nodes,
   edges,
-  setNodes,
-  setEdges,
+  onImportReplace,
   onUndo,
   onRedo,
   canUndo,
   canRedo,
-  onBeforeImportReplace,
   onPatchSelectedTextNodes,
   onlineUsers,
   connectionStatus,
@@ -132,15 +126,7 @@ export function EditorToolbar({
 }: EditorToolbarProps) {
   useEffect(() => startTrackingSelection(), []);
 
-  const diagramImport = useDiagramImport({
-    diagramName,
-    onDiagramNameChange,
-    nodes,
-    edges,
-    setNodes,
-    setEdges,
-    onBeforeImportReplace,
-  });
+  const diagramImport = useDiagramImport({ onReplace: onImportReplace });
 
   const moreItems: MenuProps["items"] = [
     ...(readOnly

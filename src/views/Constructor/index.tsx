@@ -4,8 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type Dispatch,
-  type SetStateAction,
 } from "react";
 import html2canvas from "html2canvas";
 import "reactflow/dist/style.css";
@@ -40,7 +38,7 @@ import { findTable, planSuggestion, type AiAnalysis, type AiSuggestion } from ".
 import { buildViewEdges, viewSources, type ViewSource } from "../../utils/viewEdges";
 import { buildRelationshipOps, type RelationType } from "../../utils/relationshipOps";
 import { normalizeLoadedEdges } from "../../utils/loadedDiagram";
-import { versionsService } from "../../services/versionsService";
+import { versionsService, type ReplaceContent, type ReplaceSource } from "../../services/versionsService";
 import { api } from "../../services/api";
 import realtimeService, { type DocumentRestoredEvent } from "../../services/realtimeService";
 import { getCurrentUser } from "../../utils/auth";
@@ -67,6 +65,21 @@ type ServerDiagram = {
 };
 
 const MAX_TRACKED_OWN_OPS = 5000;
+
+const REPLACE_NOTICE: Record<NonNullable<DocumentRestoredEvent["reason"]>, { done: string; failed: string }> = {
+  restore: {
+    done: "restaurou uma versão anterior",
+    failed: "Uma versão foi restaurada, mas não foi possível recarregar o diagrama.",
+  },
+  generation: {
+    done: "substituiu o diagrama por um gerado pela IA",
+    failed: "O diagrama foi substituído por um gerado pela IA, mas não foi possível recarregá-lo.",
+  },
+  import: {
+    done: "importou um arquivo e substituiu o diagrama",
+    failed: "O diagrama foi substituído por uma importação, mas não foi possível recarregá-lo.",
+  },
+};
 const EDGE_TYPES = { floating: FloatingEdge, viewEdge: ViewEdge };
 
 const ConstructorPage: React.FC = () => {
@@ -254,17 +267,9 @@ const ConstructorPage: React.FC = () => {
         unsavedOwnOpsRef.current = [];
         applyServerDiagram(data);
         const author = event.userName ?? "Um colaborador";
-        messageApi.info(
-          event.reason === "generation"
-            ? `${author} substituiu o diagrama por um gerado pela IA. O diagrama foi atualizado.`
-            : `${author} restaurou uma versão anterior. O diagrama foi atualizado.`,
-        );
+        messageApi.info(`${author} ${REPLACE_NOTICE[event.reason ?? "restore"].done}. O diagrama foi atualizado.`);
       } catch {
-        messageApi.error(
-          event.reason === "generation"
-            ? "O diagrama foi substituído por um gerado pela IA, mas não foi possível recarregá-lo."
-            : "Uma versão foi restaurada, mas não foi possível recarregar o diagrama.",
-        );
+        messageApi.error(REPLACE_NOTICE[event.reason ?? "restore"].failed);
       }
     },
     [id, applyServerDiagram, messageApi],
@@ -485,19 +490,28 @@ const ConstructorPage: React.FC = () => {
     [diagramName, autosave.savePayload],
   );
 
-  const replaceDocument = useCallback(
-    (nextNodes: CustomNode[], nextEdges: CustomEdge[]) => {
-      unsavedOwnOpsRef.current = [];
-      useDiagramCollabStore
-        .getState()
-        .loadDocument(nextNodes as unknown as CollabNode[], nextEdges as unknown as CollabEdge[]);
+  const replaceFromClient = useCallback(
+    async (source: ReplaceSource, content: ReplaceContent) => {
+      if (!id) throw new Error("Diagrama não carregado.");
+      await autosave.flushPendingSave();
+      const requestId = crypto.randomUUID();
+      ownRestoreRef.current = requestId;
+      try {
+        const replaced = await versionsService.replace(id, { ...content, source, requestId });
+        unsavedOwnOpsRef.current = [];
+        applyServerDiagram(replaced);
+        autosave.setSaveStatus("saved");
+        autosave.setLastSavedAt(new Date());
+      } catch (error) {
+        ownRestoreRef.current = null;
+        throw error;
+      }
     },
-    [],
+    [id, autosave, applyServerDiagram],
   );
 
   const handleGenerate = useCallback(
     async (prompt: string): Promise<boolean> => {
-      if (!id) return false;
       setGenerating(true);
 
       try {
@@ -508,19 +522,11 @@ const ConstructorPage: React.FC = () => {
           edges,
         });
 
-        await autosave.flushPendingSave();
-        const requestId = crypto.randomUUID();
-        ownRestoreRef.current = requestId;
-        const applied = await versionsService.applyGeneration(id, {
+        await replaceFromClient("generation", {
           name: data?.diagramName || diagramName,
           nodes: Array.isArray(data?.nodes) ? data.nodes : [],
           edges: Array.isArray(data?.edges) ? data.edges : [],
-          requestId,
         });
-        unsavedOwnOpsRef.current = [];
-        applyServerDiagram(applied);
-        autosave.setSaveStatus("saved");
-        autosave.setLastSavedAt(new Date());
 
         messageApi.success("Diagrama gerado com sucesso. O estado anterior ficou guardado no histórico.");
         return true;
@@ -532,29 +538,7 @@ const ConstructorPage: React.FC = () => {
         setGenerating(false);
       }
     },
-    [id, diagramName, edges, messageApi, nodes, autosave, applyServerDiagram],
-  );
-
-  const setNodesCompat = useCallback<Dispatch<SetStateAction<CustomNode[]>>>(
-    (updater) => {
-      setNodes((current) => {
-        const next = typeof updater === "function" ? updater(current) : updater;
-        replaceDocument(next, useDiagramCollabStore.getState().edges as unknown as CustomEdge[]);
-        return next;
-      });
-    },
-    [setNodes, replaceDocument],
-  );
-
-  const setEdgesCompat = useCallback<Dispatch<SetStateAction<CustomEdge[]>>>(
-    (updater) => {
-      setEdges((current) => {
-        const next = typeof updater === "function" ? updater(current) : updater;
-        replaceDocument(useDiagramCollabStore.getState().nodes as unknown as CustomNode[], next);
-        return next;
-      });
-    },
-    [setEdges, replaceDocument],
+    [diagramName, edges, messageApi, nodes, replaceFromClient],
   );
 
   return (
@@ -640,20 +624,17 @@ const ConstructorPage: React.FC = () => {
       <Navbar />
       <EditorToolbar
         diagramName={diagramName}
-        onDiagramNameChange={setDiagramName}
         onSave={autosave.handleSave}
         saving={autosave.saving}
         saveStatus={isViewer ? "idle" : autosave.saveStatus}
         lastSavedAt={autosave.lastSavedAt}
         nodes={nodes}
         edges={edges}
-        setNodes={setNodesCompat}
-        setEdges={setEdgesCompat}
+        onImportReplace={replaceFromClient}
         onUndo={ops.handleUndo}
         onRedo={ops.handleRedo}
         canUndo={canUndo}
         canRedo={canRedo}
-        onBeforeImportReplace={() => {}}
         onPatchSelectedTextNodes={onPatchSelectedTextNodes}
         onlineUsers={Object.values(realtime.onlineUsers)}
         connectionStatus={realtime.status}

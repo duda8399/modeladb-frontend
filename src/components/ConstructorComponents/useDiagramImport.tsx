@@ -1,33 +1,23 @@
 import { Modal, message } from "antd";
 import { useState } from "react";
 
-import type { Dispatch, SetStateAction } from "react";
-
-import type { CustomEdge, CustomNode, Field } from "../../types/diagramER";
+import type { CustomNode, Field } from "../../types/diagramER";
+import type { ReplaceContent } from "../../services/versionsService";
 import { parseSqlToDiagram, SqlImportError } from "../../utils/sqlImport";
 import { ensurePrimaryKey, pkFixMessage } from "../../utils/primaryKey";
 import { dedupeNodeNames, renameMessage } from "../../utils/entityNames";
 import { dedupeFieldNames, fieldRenameMessage } from "../../utils/fieldNames";
 
+export type ImportSource = "sql" | "json";
+
 interface DiagramImportParams {
-  diagramName: string;
-  onDiagramNameChange: (name: string) => void;
-  nodes: CustomNode[];
-  edges: CustomEdge[];
-  setNodes: Dispatch<SetStateAction<CustomNode[]>>;
-  setEdges: Dispatch<SetStateAction<CustomEdge[]>>;
-  onBeforeImportReplace: () => void;
+  onReplace: (source: ImportSource, content: ReplaceContent) => Promise<void>;
 }
 
-export function useDiagramImport({
-  diagramName,
-  onDiagramNameChange,
-  nodes,
-  edges,
-  setNodes,
-  setEdges,
-  onBeforeImportReplace,
-}: DiagramImportParams) {
+const serverMessage = (error: unknown) =>
+  (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
+
+export function useDiagramImport({ onReplace }: DiagramImportParams) {
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [importing, setImporting] = useState(false);
@@ -40,9 +30,6 @@ export function useDiagramImport({
     setImporting(true);
 
     const reader = new FileReader();
-    const oldNodes = nodes;
-    const oldEdges = edges;
-    const oldName = diagramName;
 
     const isSql = file.name.toLowerCase().endsWith(".sql");
 
@@ -50,48 +37,11 @@ export function useDiagramImport({
       const content = readerEvent.target?.result as string;
 
       if (isSql) {
-        importSql(content);
+        void importSql(content);
         return;
       }
 
-      try {
-        const parsed = JSON.parse(content);
-        const importedNodes = Array.isArray(parsed.nodes) ? parsed.nodes : null;
-        const importedEdges = Array.isArray(parsed.edges) ? parsed.edges : null;
-
-        if (!importedNodes || !importedEdges) {
-          throw new Error("Arquivo inválido");
-        }
-
-        const importWarnings: string[] = [];
-        const named = dedupeNodeNames(importedNodes as CustomNode[]);
-        importWarnings.push(...named.renamed.map(renameMessage));
-        const fixedNodes = named.nodes.map((node: CustomNode) => {
-          if (node?.type !== "entityNode" || !Array.isArray(node.data?.fields)) return node;
-          const tableName = node.data?.name || "sem nome";
-          const deduped = dedupeFieldNames(node.data.fields as Field[]);
-          importWarnings.push(...deduped.renamed.map((change) => fieldRenameMessage(tableName, change)));
-          const { fields, fix } = ensurePrimaryKey(deduped.fields);
-          const message = pkFixMessage(tableName, fix);
-          if (message) importWarnings.push(message);
-          if (!message && !deduped.renamed.length) return node;
-          return { ...node, data: { ...node.data, fields } };
-        });
-
-        onBeforeImportReplace();
-        onDiagramNameChange(parsed.diagramName || parsed.name || "");
-        setNodes(fixedNodes);
-        setEdges(importedEdges);
-        messageApi.success("Diagrama importado com sucesso");
-        if (importWarnings.length) showWarnings("Alguns itens foram ajustados na importação", importWarnings);
-      } catch {
-        messageApi.error("Arquivo inválido. Selecione um JSON de diagrama válido.");
-        setNodes(oldNodes);
-        setEdges(oldEdges);
-        onDiagramNameChange(oldName);
-      } finally {
-        setImporting(false);
-      }
+      void importJson(content);
     };
 
     reader.onerror = () => {
@@ -102,12 +52,68 @@ export function useDiagramImport({
     reader.readAsText(file);
   };
 
+  const importJson = async (content: string) => {
+    let replacement: ReplaceContent;
+    let importWarnings: string[];
+    try {
+      const parsed = JSON.parse(content);
+      const importedNodes = Array.isArray(parsed.nodes) ? parsed.nodes : null;
+      const importedEdges = Array.isArray(parsed.edges) ? parsed.edges : null;
+
+      if (!importedNodes || !importedEdges) {
+        throw new Error("Arquivo inválido");
+      }
+
+      importWarnings = [];
+      const named = dedupeNodeNames(importedNodes as CustomNode[]);
+      importWarnings.push(...named.renamed.map(renameMessage));
+      const fixedNodes = named.nodes.map((node: CustomNode) => {
+        if (node?.type !== "entityNode" || !Array.isArray(node.data?.fields)) return node;
+        const tableName = node.data?.name || "sem nome";
+        const deduped = dedupeFieldNames(node.data.fields as Field[]);
+        importWarnings.push(...deduped.renamed.map((change) => fieldRenameMessage(tableName, change)));
+        const { fields, fix } = ensurePrimaryKey(deduped.fields);
+        const message = pkFixMessage(tableName, fix);
+        if (message) importWarnings.push(message);
+        if (!message && !deduped.renamed.length) return node;
+        return { ...node, data: { ...node.data, fields } };
+      });
+
+      replacement = {
+        name: parsed.diagramName || parsed.name || undefined,
+        nodes: fixedNodes,
+        edges: importedEdges,
+      };
+    } catch {
+      messageApi.error("Arquivo inválido. Selecione um JSON de diagrama válido.");
+      setImporting(false);
+      return;
+    }
+
+    try {
+      await onReplace("json", replacement);
+      messageApi.success("Diagrama importado com sucesso. O estado anterior ficou guardado no histórico.");
+      if (importWarnings.length) showWarnings("Alguns itens foram ajustados na importação", importWarnings);
+    } catch (error) {
+      messageApi.error(serverMessage(error) || "Não foi possível importar o diagrama.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const showWarnings = (title: string, warnings: string[]) =>
     modal.warning({
       title,
       width: 560,
       content: (
-        <ul style={{ paddingLeft: 18, margin: 0, maxHeight: 300, overflowY: "auto" }}>
+        <ul
+          style={{
+            paddingLeft: 18,
+            margin: 0,
+            maxHeight: 300,
+            overflowY: "auto",
+          }}
+        >
           {warnings.map((warning, index) => (
             <li key={index}>{warning}</li>
           ))}
@@ -115,41 +121,34 @@ export function useDiagramImport({
       ),
     });
 
-  const importSql = (content: string) => {
+  const importSql = async (content: string) => {
+    let parsed: ReturnType<typeof parseSqlToDiagram>;
     try {
-      const {
-        nodes: importedNodes,
-        edges: importedEdges,
-        warnings,
-        tableCount,
-        relationCount,
-        viewCount,
-        indexCount,
-      } = parseSqlToDiagram(content);
+      parsed = parseSqlToDiagram(content);
+    } catch (error) {
+      messageApi.error(error instanceof SqlImportError ? error.message : "Não foi possível interpretar o arquivo SQL.");
+      setImporting(false);
+      return;
+    }
 
-      onBeforeImportReplace();
-      setNodes(importedNodes);
-      setEdges(importedEdges);
+    const { nodes, edges, warnings, tableCount, relationCount, viewCount, indexCount } = parsed;
 
-      const count = (value: number, singular: string, plural: string) =>
-        `${value} ${value === 1 ? singular : plural}`;
+    try {
+      await onReplace("sql", { nodes, edges });
+
+      const count = (value: number, singular: string, plural: string) => `${value} ${value === 1 ? singular : plural}`;
       const parts = [
         count(tableCount, "tabela", "tabelas"),
         count(relationCount, "relacionamento", "relacionamentos"),
         ...(indexCount ? [count(indexCount, "índice", "índices")] : []),
         ...(viewCount ? [count(viewCount, "view", "views")] : []),
       ];
-      const summary =
-        parts.length > 1 ? `${parts.slice(0, -1).join(", ")} e ${parts[parts.length - 1]}` : parts[0];
+      const summary = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} e ${parts[parts.length - 1]}` : parts[0];
       messageApi.success(`SQL importado: ${summary}`);
 
       if (warnings.length) showWarnings("Alguns trechos do SQL não foram convertidos", warnings);
     } catch (error) {
-      messageApi.error(
-        error instanceof SqlImportError
-          ? error.message
-          : "Não foi possível interpretar o arquivo SQL.",
-      );
+      messageApi.error(serverMessage(error) || "Não foi possível importar o arquivo SQL.");
     } finally {
       setImporting(false);
     }
