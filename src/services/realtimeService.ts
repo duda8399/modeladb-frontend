@@ -17,6 +17,8 @@ export type DocumentRestoredEvent = {
   versionId: string;
   userId: string;
   userName: string | null;
+  reason?: "restore" | "generation";
+  requestId?: string | null;
 };
 
 export type CollaboratorRole = "EDITOR" | "VIEWER";

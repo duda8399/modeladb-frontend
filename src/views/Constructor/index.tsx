@@ -245,7 +245,7 @@ const ConstructorPage: React.FC = () => {
   const handleDocumentRestored = useCallback(
     async (event: DocumentRestoredEvent) => {
       if (!id || event.diagramId !== id) return;
-      if (ownRestoreRef.current === event.versionId) {
+      if (ownRestoreRef.current && ownRestoreRef.current === (event.requestId ?? event.versionId)) {
         ownRestoreRef.current = null;
         return;
       }
@@ -253,11 +253,18 @@ const ConstructorPage: React.FC = () => {
         const { data } = await api.get(`/diagram/${id}`);
         unsavedOwnOpsRef.current = [];
         applyServerDiagram(data);
+        const author = event.userName ?? "Um colaborador";
         messageApi.info(
-          `${event.userName ?? "Um colaborador"} restaurou uma versão anterior. O diagrama foi atualizado.`,
+          event.reason === "generation"
+            ? `${author} substituiu o diagrama por um gerado pela IA. O diagrama foi atualizado.`
+            : `${author} restaurou uma versão anterior. O diagrama foi atualizado.`,
         );
       } catch {
-        messageApi.error("Uma versão foi restaurada, mas não foi possível recarregar o diagrama.");
+        messageApi.error(
+          event.reason === "generation"
+            ? "O diagrama foi substituído por um gerado pela IA, mas não foi possível recarregá-lo."
+            : "Uma versão foi restaurada, mas não foi possível recarregar o diagrama.",
+        );
       }
     },
     [id, applyServerDiagram, messageApi],
@@ -490,6 +497,7 @@ const ConstructorPage: React.FC = () => {
 
   const handleGenerate = useCallback(
     async (prompt: string): Promise<boolean> => {
+      if (!id) return false;
       setGenerating(true);
 
       try {
@@ -500,15 +508,21 @@ const ConstructorPage: React.FC = () => {
           edges,
         });
 
-        const generatedNodes = Array.isArray(data?.nodes) ? data.nodes : [];
-        const generatedEdges = Array.isArray(data?.edges) ? data.edges : [];
+        await autosave.flushPendingSave();
+        const requestId = crypto.randomUUID();
+        ownRestoreRef.current = requestId;
+        const applied = await versionsService.applyGeneration(id, {
+          name: data?.diagramName || diagramName,
+          nodes: Array.isArray(data?.nodes) ? data.nodes : [],
+          edges: Array.isArray(data?.edges) ? data.edges : [],
+          requestId,
+        });
+        unsavedOwnOpsRef.current = [];
+        applyServerDiagram(applied);
+        autosave.setSaveStatus("saved");
+        autosave.setLastSavedAt(new Date());
 
-        setDiagramName(data?.diagramName || diagramName);
-        setNodes(generatedNodes);
-        setEdges(generatedEdges);
-        replaceDocument(generatedNodes, generatedEdges);
-
-        messageApi.success("Diagrama gerado com sucesso");
+        messageApi.success("Diagrama gerado com sucesso. O estado anterior ficou guardado no histórico.");
         return true;
       } catch (error) {
         const serverMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
@@ -518,7 +532,7 @@ const ConstructorPage: React.FC = () => {
         setGenerating(false);
       }
     },
-    [diagramName, edges, messageApi, nodes, setEdges, setNodes, replaceDocument],
+    [id, diagramName, edges, messageApi, nodes, autosave, applyServerDiagram],
   );
 
   const setNodesCompat = useCallback<Dispatch<SetStateAction<CustomNode[]>>>(

@@ -42,4 +42,8 @@ export const versionsService = {
   },
   restore: async (diagramId: string, versionId: string) =>
     (await api.post<RestoredDiagram>(`${base(diagramId)}/${versionId}/restore`)).data,
+  applyGeneration: async (
+    diagramId: string,
+    content: { name?: string; nodes: CustomNode[]; edges: CustomEdge[]; requestId: string },
+  ) => (await api.post<RestoredDiagram>(`${base(diagramId)}/apply-generation`, content)).data,
 };
